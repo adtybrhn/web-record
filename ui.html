@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <title>QA Web Action Recorder (Katalon / Playwright)</title>
+  <style>
+    * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
+    body { margin: 0; background: #0f172a; color: #e2e8f0; height: 100vh; display: flex; flex-direction: column; }
+    header { padding: 12px 20px; background: #1e293b; border-bottom: 1px solid #334155; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    input, select { background: #0f172a; border: 1px solid #475569; color: #f8fafc; padding: 8px 12px; border-radius: 6px; font-size: 13px; }
+    input#url { flex: 1; min-width: 260px; }
+    button { padding: 8px 14px; border: none; border-radius: 6px; font-weight: 600; font-size: 13px; cursor: pointer; transition: 0.15s; }
+    .btn-primary { background: #2563eb; color: #fff; }
+    .btn-primary:hover { background: #1d4ed8; }
+    .btn-warn { background: #d97706; color: #fff; }
+    .btn-danger { background: #dc2626; color: #fff; }
+    .btn-ghost { background: #334155; color: #e2e8f0; }
+    .btn-ghost:hover { background: #475569; }
+    .badge { font-size: 12px; padding: 4px 10px; border-radius: 99px; font-weight: 600; }
+    .badge.idle { background: #334155; color: #94a3b8; }
+    .badge.rec { background: #991b1b; color: #fecaca; }
+    .badge.pause { background: #92400e; color: #fde68a; }
+    main { flex: 1; display: grid; grid-template-columns: 1fr 1.2fr; overflow: hidden; }
+    section { display: flex; flex-direction: column; overflow: hidden; border-right: 1px solid #334155; }
+    .panel-bar { padding: 10px 16px; background: #1e293b; border-bottom: 1px solid #334155; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .panel-bar h3 { margin: 0; font-size: 14px; }
+    #stepsList { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+    .step-card { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 10px 12px; display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+    .step-meta { font-size: 12px; color: #94a3b8; word-break: break-all; margin-top: 4px; font-family: Consolas, monospace; }
+    .step-type { display: inline-block; font-size: 11px; font-weight: 700; text-transform: uppercase; padding: 2px 6px; border-radius: 4px; margin-right: 6px; background: #0f172a; color: #38bdf8; }
+    .btn-del { background: transparent; color: #94a3b8; padding: 2px 6px; font-size: 14px; }
+    .btn-del:hover { color: #f87171; }
+    .tabs { display: flex; gap: 6px; }
+    .tab { background: #0f172a; color: #94a3b8; padding: 6px 12px; border-radius: 6px; font-size: 12px; cursor: pointer; border: 1px solid #334155; }
+    .tab.active { background: #2563eb; color: #fff; border-color: #2563eb; }
+    pre { flex: 1; margin: 0; padding: 16px; overflow: auto; background: #020617; color: #a5f3fc; font-family: Consolas, 'Fira Code', monospace; font-size: 13px; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <header>
+    <input id="url" type="text" placeholder="Masukkan URL aplikasi target (mis. https://digisales...)" value="https://example.com" />
+    <select id="channel">
+      <option value="msedge">Microsoft Edge</option>
+      <option value="chrome">Google Chrome</option>
+    </select>
+    <button class="btn-primary" onclick="startRec()">Start Record</button>
+    <button class="btn-warn" id="btnPause" onclick="togglePause()">Pause</button>
+    <button class="btn-danger" onclick="stopRec()">Stop</button>
+    <span id="statusBadge" class="badge idle">IDLE</span>
+  </header>
+
+  <main>
+    <section>
+      <div class="panel-bar">
+        <h3>Recorded Steps (<span id="stepCount">0</span>)</h3>
+        <button class="btn-ghost" onclick="clearSteps()">Clear</button>
+      </div>
+      <div id="stepsList"></div>
+    </section>
+
+    <section>
+      <div class="panel-bar">
+        <div class="tabs">
+          <button class="tab active" id="tab-katalon" onclick="setMode('katalon')">Katalon (Groovy)</button>
+          <button class="tab" id="tab-playwright" onclick="setMode('playwright')">Playwright (JS)</button>
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button class="btn-ghost" onclick="copyCode()">Copy</button>
+          <button class="btn-primary" onclick="downloadCode()">Download</button>
+        </div>
+      </div>
+      <pre id="codeOutput"></pre>
+    </section>
+  </main>
+
+  <script>
+    let steps = [];
+    let mode = 'katalon';
+
+    const escGroovy = (s = '') => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$');
+    const escJS = (s = '') => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
+    function toCamelVar(label, idx) {
+      const clean = (label || 'element').replace(/[^a-zA-Z0-9]+/g, ' ').trim()
+        .split(' ')
+        .map((w, i) => i === 0 ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+        .join('');
+      return (clean || 'el').slice(0, 22) + '_' + (idx + 1);
+    }
+
+    function generateKatalon() {
+      if (!steps.length) return '// Belum ada langkah terekam.\n// Klik "Start Record" untuk membuka browser dan mulai merekam.';
+
+      const lines = [
+        'import com.kms.katalon.core.testobject.TestObject',
+        'import com.kms.katalon.core.webui.keyword.WebUiBuiltInKeywords as WebUI',
+        '',
+        'public void recordedFlow() {'
+      ];
+
+      steps.forEach((s, i) => {
+        const varName = toCamelVar(s.label, i);
+        const label = escGroovy(s.label);
+        const xpath = escGroovy(s.xpath);
+        const val = escGroovy(s.value);
+
+        if (s.type === 'goto') {
+          lines.push(`\tWebUI.openBrowser("${val}")`);
+          lines.push(`\tWebUI.maximizeWindow()`);
+        } else if (s.type === 'click') {
+          lines.push(`\tTestObject ${varName} = createTestObject("${label}", "${xpath}")`);
+          lines.push(`\tWebUI.waitForElementClickable(${varName}, 10)`);
+          lines.push(`\tWebUI.click(${varName})`);
+        } else if (s.type === 'input') {
+          lines.push(`\tTestObject ${varName} = createTestObject("${label}", "${xpath}")`);
+          lines.push(`\tWebUI.waitForElementVisible(${varName}, 10)`);
+          lines.push(`\tWebUI.setText(${varName}, "${val}")`);
+        } else if (s.type === 'select') {
+          lines.push(`\tTestObject ${varName} = createTestObject("${label}", "${xpath}")`);
+          lines.push(`\tWebUI.waitForElementVisible(${varName}, 10)`);
+          lines.push(`\tWebUI.selectOptionByLabel(${varName}, "${val}", false)`);
+        }
+        lines.push('');
+      });
+
+      lines.push('}');
+      return lines.join('\n');
+    }
+
+    function generatePlaywright() {
+      if (!steps.length) return '// Belum ada langkah terekam.\n// Klik "Start Record" untuk membuka browser dan mulai merekam.';
+
+      const lines = [
+        "import { test, expect } from '@playwright/test';",
+        '',
+        "test('recorded flow', async ({ page }) => {"
+      ];
+
+      steps.forEach((s) => {
+        const xpath = escJS(s.xpath);
+        const val = escJS(s.value);
+        const locator = s.placeholder
+          ? `page.getByPlaceholder('${escJS(s.placeholder)}')`
+          : `page.locator('xpath=${xpath}')`;
+
+        if (s.type === 'goto') {
+          lines.push(`  await page.goto('${val}');`);
+        } else if (s.type === 'click') {
+          lines.push(`  await ${locator}.click();`);
+        } else if (s.type === 'input') {
+          lines.push(`  await ${locator}.fill('${val}');`);
+        } else if (s.type === 'select') {
+          lines.push(`  await ${locator}.selectOption({ label: '${val}' });`);
+        }
+      });
+
+      lines.push('});');
+      return lines.join('\n');
+    }
+
+    function render() {
+      document.getElementById('stepCount').textContent = steps.length;
+      const list = document.getElementById('stepsList');
+      list.innerHTML = steps.map((s, idx) => `
+        <div class="step-card">
+          <div>
+            <div><span class="step-type">${idx + 1}. ${s.type}</span><strong>${s.label}</strong> ${s.value ? `→ <code>${s.value}</code>` : ''}</div>
+            ${s.xpath ? `<div class="step-meta">${s.xpath}</div>` : ''}
+          </div>
+          <button class="btn-del" title="Hapus step" onclick="deleteStep('${s.id}')">✕</button>
+        </div>
+      `).join('');
+      list.scrollTop = list.scrollHeight;
+
+      document.getElementById('codeOutput').textContent = mode === 'katalon' ? generateKatalon() : generatePlaywright();
+    }
+
+    function setMode(newMode) {
+      mode = newMode;
+      document.getElementById('tab-katalon').classList.toggle('active', mode === 'katalon');
+      document.getElementById('tab-playwright').classList.toggle('active', mode === 'playwright');
+      render();
+    }
+
+    function updateStatus({ isRecording, isPaused }) {
+      const badge = document.getElementById('statusBadge');
+      const btnPause = document.getElementById('btnPause');
+      if (!isRecording) {
+        badge.textContent = 'IDLE';
+        badge.className = 'badge idle';
+        btnPause.textContent = 'Pause';
+      } else if (isPaused) {
+        badge.textContent = 'PAUSED';
+        badge.className = 'badge pause';
+        btnPause.textContent = 'Resume';
+      } else {
+        badge.textContent = '● RECORDING';
+        badge.className = 'badge rec';
+        btnPause.textContent = 'Pause';
+      }
+    }
+
+    // Live SSE connection
+    const es = new EventSource('/events');
+    es.addEventListener('init', (e) => {
+      const data = JSON.parse(e.data);
+      steps = data.steps;
+      updateStatus(data);
+      render();
+    });
+    es.addEventListener('step', (e) => {
+      steps.push(JSON.parse(e.data));
+      render();
+    });
+    es.addEventListener('sync', (e) => {
+      steps = JSON.parse(e.data).steps;
+      render();
+    });
+    es.addEventListener('clear', () => {
+      steps = [];
+      render();
+    });
+    es.addEventListener('status', (e) => updateStatus(JSON.parse(e.data)));
+
+    async function startRec() {
+      const url = document.getElementById('url').value.trim();
+      const channel = document.getElementById('channel').value;
+      await fetch('/api/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url, channel })
+      });
+    }
+    async function stopRec() { await fetch('/api/stop', { method: 'POST' }); }
+    async function togglePause() { await fetch('/api/pause', { method: 'POST' }); }
+    async function clearSteps() { await fetch('/api/clear', { method: 'POST' }); }
+    async function deleteStep(id) { await fetch(`/api/steps/${id}`, { method: 'DELETE' }); }
+
+    function copyCode() {
+      navigator.clipboard.writeText(document.getElementById('codeOutput').textContent);
+    }
+    function downloadCode() {
+      const content = document.getElementById('codeOutput').textContent;
+      const ext = mode === 'katalon' ? 'groovy' : 'spec.js';
+      const blob = new Blob([content], { type: 'text/plain' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `recorded_test.${ext}`;
+      a.click();
+    }
+  </script>
+</body>
+</html>
